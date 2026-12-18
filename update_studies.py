@@ -444,8 +444,76 @@ def fetch_meta(pmids: list[str]) -> dict[str, dict]:
                 if len(d) == 3:
                     aufnahme = f"{d[2]}.{d[1]}.{d[0]}"
                 break
+        # Die DOI steht in derselben Antwort, im Feld articleids. Sie kostet
+        # also keinen zusaetzlichen Abruf und kein NCBI-Kontingent. 99,0
+        # Prozent der Studien fuehren eine (Stichprobe 200 aus 8.231 PMIDs,
+        # Saat 20261201, gemessen am 01.12.2026 von der Sitzung Augenheilkunde,
+        # nachgerechnet mit eigener Saat).
+        #
+        # Genommen wird nur, was als idtype "doi" ausgewiesen ist UND mit 10.
+        # beginnt. Das Feld pii traegt bei manchen Verlagen denselben Wert,
+        # bei anderen eine Hausnummer wie 00006982-990000000-01604, und eine
+        # falsche DOI fuehrt den Leser auf eine fremde Arbeit. Dieselbe Falle
+        # in anderer Gestalt: PubMed nennt als Registernamen oft
+        # ClinicalTrials.gov, auch wenn die Nummer eine DRKS-Nummer ist.
+        # Verlaesslich ist das Praefix, nie der Name des Feldes daneben.
+        doi = ""
+        for a in e.get("articleids", []):
+            if a.get("idtype") == "doi":
+                wert = str(a.get("value") or "").strip().rstrip(".")
+                if wert.startswith("10."):
+                    doi = wert
+                break
+        # Publikationsart und Erratum, Peters Anweisung vom 02.12.2026. Beides
+        # liegt in DERSELBEN Antwort wie Journal, Autor und DOI, in pubtype und
+        # references. Kein zusaetzlicher Abruf, kein NCBI-Kontingent.
+        #
+        # pubtype wird UNGEFILTERT uebernommen. Die Versuchung ist, "Journal
+        # Article" und die Research-Support-Zeilen wegzuwerfen, weil sie nichts
+        # sagen. Gemessen am 02.12.2026 kostet die ganze Liste 30,4 Zeichen je
+        # Studie, hochgerechnet 268 KiB ueber 9.018 Studien in zwanzig
+        # Archiven, also rund 13 KiB je Archiv. Gefiltert waeren es 86 KiB,
+        # aber 134 von 200 Studien trugen dann GAR KEINE Art mehr, und welche
+        # Art nichts sagt, waere unsere Wertung und nicht die der Quelle. Fuer
+        # 182 KiB behalten wir die Angabe, wie NLM sie indexiert hat.
+        #
+        # In pubtype steht auch das Studiendesign aus der Quelle, von NLM von
+        # Hand indexiert: in der Probe 11 Observational Study, 8 Systematic
+        # Review, 7 Randomized Controlled Trial, 6 Meta-Analysis. Das ist die
+        # Angabe, die pick_studies() bisher dem Sprachmodell ueberlaesst -
+        # dieselbe Lehre wie beim Journal weiter oben.
+        arten = [str(x) for x in (e.get("pubtype") or []) if x]
+
+        # references traegt vier reftype-Werte, und sie zeigen in
+        # VERSCHIEDENE Richtungen. "Erratum in" und "Comment in" heissen: zu
+        # DIESER Arbeit ist etwas erschienen. "Comment on" und "Update of"
+        # heissen das Gegenteil, die Arbeit IST der Kommentar oder die
+        # Berichtigung. Wer beides in einen Topf wirft, haengt einer Studie
+        # eine Berichtigung an, die sie selbst ist.
+        #
+        # Ein Erratum ist KEINE Ruecknahme. Oft ist es eine berichtigte
+        # Autorenangabe. Im Bestand vom 02.12.2026 trug keine einzige Arbeit
+        # ein "Retraction in", gemessen ueber beide NCBI-Schnittstellen.
+        # Deshalb wird hier nur vermerkt, nie ausgeschlossen.
+        #
+        # ACHTUNG, DAS FELD REIFT NACH. Am Aufnahmetag ist ein Erratum oft
+        # noch nicht eingetragen. Wer die Zahl aktuell haelt, muss spaetere
+        # Laeufe darueberlaufen lassen, einmaliges Erfassen genuegt nicht.
+        errata = []
+        for ref in (e.get("references") or []):
+            if ref.get("reftype") != "Erratum in":
+                continue
+            errata.append({k: str(ref.get(k) or "")
+                           for k in ("refsource", "pmid") if ref.get(k)})
+
         eintrag = {"author": autor, "pubdate": datum,
                    "added": aufnahme, "_sort": _sortschluessel(e)}
+        if doi:
+            eintrag["doi"] = doi
+        if arten:
+            eintrag["pubtype"] = arten
+        if errata:
+            eintrag["errata"] = errata
         # source ist die von PubMed gefuehrte Journal-Abkuerzung. Nur setzen,
         # wenn sie wirklich da ist - sonst bliebe die Angabe leer, und eine
         # ungefaehre Angabe ist immer noch besser als gar keine.
@@ -779,13 +847,24 @@ def build_block(studies: list[dict], status: str = "neu") -> str:
         """
         return json.dumps(html.escape(v, quote=False), ensure_ascii=False)
 
+    def jsl(werte) -> str:
+        """Dasselbe fuer eine Liste von Zeichenketten, als JS-Array."""
+        return ("[" + ", ".join(js(str(x)) for x in (werte or []) if x) + "]")
+
     items = []
     for s in studies:
         items.append(
             "  {\n"
             f"    journal:{js(s['journal'])}, year:{js(s['year'])}, pmid:{js(s['pmid'])},\n"
             f"    author:{js(s.get('author', ''))}, pubdate:{js(s.get('pubdate', ''))},\n"
-            f"    added:{js(s.get('added', ''))},\n"
+            f"    added:{js(s.get('added', ''))}, doi:{js(s.get('doi', ''))},\n"
+            # Listen gehen NICHT durch js(). Das escapt HTML in einer
+            # Zeichenkette und wuerde aus einer Liste den Text
+            # "['Letter']" machen, also ein JS-Literal mit einer
+            # Zeichenkette statt eines Arrays. jsl() nimmt jeden Eintrag
+            # einzeln.
+            f"    pubtype:{jsl(s.get('pubtype'))}, "
+            f"errata:{jsl([e.get('refsource', '') for e in (s.get('errata') or [])])},\n"
             f"    title:{js(s['title'])},\n"
             f"    sum:{js(s['sum'])},\n"
             f"    result:{js(s['result'])},\n"
@@ -832,6 +911,13 @@ def update_archive(studies: list[dict]) -> int:
             "pmid": s["pmid"], "journal": s["journal"], "year": s["year"],
             "author": s.get("author", ""), "pubdate": s.get("pubdate", ""),
             "added": s.get("added", ""),
+            "doi": s.get("doi", ""),
+            # Beide als Liste, auch wenn sie leer ist. Eine leere Liste sagt
+            # "nachgesehen und nichts gefunden", ein fehlender Schluessel sagt
+            # "nie nachgesehen". Bei einem Feld, das nachreift, ist das der
+            # Unterschied zwischen einer Auskunft und einer Vermutung.
+            "pubtype": s.get("pubtype") or [],
+            "errata": s.get("errata") or [],
             "transfer": s.get("transfer", ""),
             "title": s["title"], "sum": s["sum"], "result": s["result"],
             "aufgenommen": heute,
@@ -912,7 +998,9 @@ def main() -> int:
         raise
     meta = fetch_meta([s["pmid"] for s in studies])
     for s in studies:
-        s.update(meta.get(s["pmid"], {"author": "", "pubdate": "", "added": "", "_sort": ""}))
+        s.update(meta.get(s["pmid"], {"author": "", "pubdate": "",
+                                      "added": "", "doi": "", "pubtype": [],
+                                      "errata": [], "_sort": ""}))
 
     # Nach Publikationsdatum absteigend. Vorher bestimmte das Sprachmodell die
     # Reihenfolge - es kann aus einem Abstract kein verlaessliches Datum lesen,

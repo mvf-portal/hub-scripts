@@ -116,6 +116,56 @@ der Befund deiner Pruefung nicht stand, gib alle drei Felder unveraendert
 zurueck und lass "geaendert" leer."""
 
 
+# Der Bestand misst sich selbst: 5.617 Titel, Median 86 Zeichen, 90 Prozent
+# unter 108. Daran wird die Neufassung gehalten - sonst wachsen die Titel
+# beim Berichtigen. Gemessen am 28.10.2026: ueber 108 Zeichen lagen vorher
+# 158 Titel, nach dem ersten Berichtigungslauf 540. Das haette man auf den
+# Portalkarten gesehen, und keiner haette es auf die Berichtigung
+# zurueckgefuehrt.
+TITELMASS = 108
+
+KUERZEN = """Du kuerzt einen deutschen Portaltitel, der beim Berichtigen zu
+lang geworden ist. Du bekommst den Abstract, den alten Titel, den
+berichtigten langen Titel und den Grund der Berichtigung.
+
+Verlangt ist ein Titel von hoechstens {mass} Zeichen, der
+
+1. die Berichtigung BEHAELT - der alte Fehler darf nicht zurueckkehren,
+2. nicht mehr behauptet als die Quelle (eine Assoziation bleibt eine
+   Assoziation, "assoziiert mit" darf zu "bei ... haeufiger" werden, aber
+   nicht zu "senkt"),
+3. wie eine Ueberschrift klingt und nicht wie ein Satz aus dem Methodenteil.
+
+Kuerze an Fuellwoertern, Klammerzusaetzen und Wiederholungen, nicht an der
+Aussage. Faellt dir nichts unter {mass} Zeichen ein, das 1. und 2. haelt,
+dann gib den langen Titel unveraendert zurueck - zu lang ist besser als
+falsch.
+
+Antworte als JSON, sonst nichts:
+{{"title": "...", "zeichen": <Anzahl>}}"""
+
+
+def titel_kuerzen(client, v: dict, quelle: dict) -> str:
+    text = (f"ABSTRACT: {quelle['abstract'][:3000]}\n\n"
+            f"ALTER TITEL (fehlerhaft): {v['vorher'].get('title','')}\n"
+            f"BERICHTIGT, ABER ZU LANG ({len(v.get('title',''))} Zeichen): "
+            f"{v.get('title','')}\n"
+            f"GRUND DER BERICHTIGUNG: {v.get('was','')}")
+    antwort = client.messages.create(
+        model=MODELL, max_tokens=2000,
+        system=KUERZEN.format(mass=TITELMASS),
+        messages=[{"role": "user", "content": text}])
+    roh = " ".join(b.text for b in antwort.content
+                   if getattr(b, "type", "") == "text").strip()
+    try:
+        i, j = roh.index("{"), roh.rindex("}") + 1
+        neu = (json.loads(roh[i:j]).get("title") or "").strip()
+    except (ValueError, json.JSONDecodeError):
+        return ""
+    # Dem Modell nicht glauben, dass es gekuerzt hat - nachmessen.
+    return neu if neu and len(neu) < len(v.get("title", "")) else ""
+
+
 def neu_fassen(client, eintrag: dict, quelle: dict, fund: dict) -> dict:
     text = (f"ORIGINALTITEL: {quelle['titel']}\n\n"
             f"ABSTRACT: {quelle['abstract'][:4000]}\n\n"
@@ -397,6 +447,94 @@ def uebernehmen(fertig: dict) -> None:
                  if veraltet else ""))
 
 
+def kuerzen_lauf() -> int:
+    """Zweiter Anlauf nur fuer die Titel, die beim Berichtigen gewachsen
+    sind. Danach geht jeder gekuerzte Titel noch einmal durch den Pruefer -
+    sonst holt das Kuerzen den alten Fehler zurueck, und niemand merkt es."""
+    if not FASSUNGEN.exists():
+        print(f"{FASSUNGEN.name} fehlt - erst rechnen lassen.")
+        return 1
+    daten = json.loads(FASSUNGEN.read_text(encoding="utf-8"))
+    fertig = daten["fassungen"]
+    dran = [k for k, v in fertig.items()
+            if "title" in (v.get("geaendert") or [])
+            and len(v.get("title") or "")
+            > max(len(v["vorher"].get("title") or ""), TITELMASS)
+            and not v.get("gekuerzt")]
+    print(f"{len(dran)} Titel ueber dem Bestandsmass ({TITELMASS} Zeichen)")
+    if not dran:
+        return 0
+
+    bestand = archive()
+    nach_schluessel = {}
+    for hub, liste in bestand.items():
+        for x in liste:
+            nach_schluessel[hub + "/" + str(x.get("pmid"))] = x
+    quellen = abstracts([k.split("/")[-1] for k in dran])
+    dran = [k for k in dran if quellen.get(k.split("/")[-1], {}).get("abstract")]
+
+    schluessel = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not schluessel:
+        print("ANTHROPIC_API_KEY nicht gesetzt.")
+        return 1
+    import anthropic
+    import concurrent.futures
+    client = anthropic.Anthropic(api_key=schluessel)
+    sperre = threading.Lock()
+    stand = {"n": 0, "kurz": 0, "zurueck": 0}
+
+    def eins(k):
+        v = fertig[k]
+        quelle = quellen[k.split("/")[-1]]
+        try:
+            neu = titel_kuerzen(client, v, quelle)
+        except Exception:                                  # noqa: BLE001
+            neu = ""
+        if neu:
+            geaendert = dict(nach_schluessel.get(k, {}))
+            geaendert.update({f: v[f] for f in FELDER if f in v})
+            geaendert["title"] = neu
+            try:
+                nachher = urteilen(client, geaendert, quelle)
+            except Exception as fehler:                    # noqa: BLE001
+                nachher = {"urteil": "unlesbar",
+                           "begruendung": str(fehler)[:120]}
+            # Nur uebernehmen, wenn das Kuerzen den Fund nicht zurueckholt.
+            zurueck = (nachher.get("urteil") == "widerspruch"
+                       and gleiche_stelle(v.get("fund", {}).get("stelle", ""),
+                                          nachher.get("stelle", "")))
+            with sperre:
+                if zurueck:
+                    stand["zurueck"] += 1
+                    v["gekuerzt"] = "verworfen"
+                else:
+                    v["gekuerzt"] = v["title"]     # der lange Stand bleibt
+                    v["title"] = neu
+                    v["nachher"] = nachher
+                    stand["kurz"] += 1
+        else:
+            with sperre:
+                v["gekuerzt"] = "nicht kuerzer"
+        with sperre:
+            stand["n"] += 1
+            if stand["n"] % 25 == 0:
+                FASSUNGEN.write_text(json.dumps(
+                    {**daten, "fassungen": fertig},
+                    ensure_ascii=False, indent=1), encoding="utf-8")
+                print(f"  ... {stand['n']}/{len(dran)}", flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        list(pool.map(eins, dran))
+    FASSUNGEN.write_text(json.dumps({**daten, "fassungen": fertig},
+                                    ensure_ascii=False, indent=1),
+                         encoding="utf-8")
+    print(f"\n  gekuerzt                    {stand['kurz']}")
+    print(f"  verworfen (Fehler kam zurueck) {stand['zurueck']}")
+    print(f"  liess sich nicht kuerzen    "
+          f"{stand['n'] - stand['kurz'] - stand['zurueck']}")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Funde berichtigen")
     p.add_argument("--probe", type=int, default=20, help="wie viele (20)")
@@ -405,6 +543,9 @@ def main() -> int:
     p.add_argument("--art", choices=list(WORT), help="nur diese Art")
     p.add_argument("--uebernehmen", action="store_true",
                    help="die sauberen Fassungen in die Archive schreiben")
+    p.add_argument("--titel-kuerzen", action="store_true",
+                   help="Titel, die beim Berichtigen zu lang wurden, "
+                        "auf Bestandsmass zurueckholen")
     p.add_argument("--nur-seite", action="store_true",
                    help="Seite aus dem gerechneten Stand neu bauen, "
                         "ohne das Modell noch einmal zu fragen")
@@ -422,6 +563,9 @@ def main() -> int:
         z = collections.Counter(zustand(v) for v in fertig.values())
         print(f"{SEITE}\n  " + "  ".join(f"{k} {n}" for k, n in z.items()))
         return 0
+
+    if a.titel_kuerzen:
+        return kuerzen_lauf()
 
     if a.uebernehmen:
         if not FASSUNGEN.exists():
@@ -448,6 +592,23 @@ def main() -> int:
             nach_schluessel[hub + "/" + str(x.get("pmid"))] = x
     faelle = [(k, v) for k, v in faelle if k in nach_schluessel]
 
+    # Fassungen SAMMELN sich an, statt sich zu ersetzen. Sonst loescht der
+    # Lauf ueber die Kausalsprache den Lauf ueber die Sachfehler - und
+    # --uebernehmen saehe nur noch die Haelfte. Zugleich ist das der
+    # Wiedereinstieg nach einem Abbruch: schon Gerechnetes wird
+    # uebersprungen, Unlesbares nicht.
+    fertig: dict[str, dict] = {}
+    if FASSUNGEN.exists():
+        try:
+            fertig = json.loads(FASSUNGEN.read_text(encoding="utf-8"))["fassungen"]
+            fertig = {k: v for k, v in fertig.items() if not v.get("fehler")}
+            vorher = len(faelle)
+            faelle = [(k, v) for k, v in faelle if k not in fertig]
+            print(f"  {len(fertig)} aus frueheren Laeufen uebernommen"
+                  f" ({vorher - len(faelle)} davon in dieser Auswahl).")
+        except (ValueError, KeyError):
+            fertig = {}
+
     print("Hole die Abstracts ...")
     quellen = abstracts([k.split("/")[-1] for k, _ in faelle])
     faelle = [(k, v) for k, v in faelle
@@ -461,9 +622,14 @@ def main() -> int:
     import anthropic
     client = anthropic.Anthropic(api_key=schluessel)
 
-    fertig: dict[str, dict] = {}
     sperre = threading.Lock()
     stand = {"n": 0}
+
+    def sichern():
+        FASSUNGEN.write_text(json.dumps(
+            {"gerechnet_am": time.strftime("%Y-%m-%d %H:%M"),
+             "modell": MODELL, "fassungen": fertig},
+            ensure_ascii=False, indent=1), encoding="utf-8")
 
     def eins(paar):
         k, fund = paar
@@ -491,16 +657,15 @@ def main() -> int:
         with sperre:
             fertig[k] = neu
             stand["n"] += 1
-            if stand["n"] % 20 == 0:
-                print(f"  ... {stand['n']}/{len(faelle)}")
+            if stand["n"] % 25 == 0:
+                sichern()          # Zwischenstand, nicht erst am Ende
+                print(f"  ... {stand['n']}/{len(faelle)}", flush=True)
 
     import concurrent.futures
     with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         list(pool.map(eins, faelle))
 
-    FASSUNGEN.write_text(json.dumps(
-        {"gerechnet_am": time.strftime("%Y-%m-%d %H:%M"), "modell": MODELL,
-         "fassungen": fertig}, ensure_ascii=False, indent=1), encoding="utf-8")
+    sichern()
 
     kopf = (f"{len(fertig)} Fälle, gerechnet am "
             f"{time.strftime('%d.%m.%Y')}. "
