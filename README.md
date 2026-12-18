@@ -79,9 +79,56 @@ Knopf ist schlimmer als keiner. Geprueft mit je einem Datensatz mit und ohne
 DOI: mit DOI drei Vorkommen von `doi.org` und eines von Unpaywall, ohne DOI
 keines, und die strukturierten Daten bleiben in beiden Faellen gueltig.
 
-Der Nachtrag fuer die 8.231 alten Datensaetze ist **noch nicht gelaufen**. Er
-waere ein Einmallauf in Bloecken von 200, mit dem Live-Bestand etwa 46
-Abrufe, bei NCBIs Grenze von drei Anfragen je Sekunde unter einer Minute.
+## Der Nachtrag, `doi_nachtragen.py`, seit 18.12.2026
+
+Alles, was vor dem 01.12.2026 aufgenommen wurde, fuehrt die drei Angaben
+nicht. Das waren am 18.12.2026 **11.014 verschiedene PMIDs in 11.471
+Eintraegen ueber 21 Archive**, also der ganze Bestand: Der Code lag bis zum
+18.12.2026 nicht auf dem Zweig `stabil`, von dem der Nachtlauf holt, und ist
+deshalb nie gelaufen.
+
+```
+py doi_nachtragen.py --probe 200    # nur messen, nichts schreiben
+py doi_nachtragen.py --schreiben    # Nachtrag ueber den Bestand
+```
+
+Kostet kein Geld und kein Anthropic-Kontingent, nur NCBI-Abrufe, einen je
+200 PMIDs.
+
+**Der Nachtrag benutzt denselben Code, der nachts laeuft.** `fetch_meta()`
+wird aus `update_studies.py` importiert, nicht nachgebaut. Haette man die
+Extraktion hier ein zweites Mal geschrieben, liefen zwei Regeln nebeneinander
+und gaeben nach der naechsten Berichtigung verschiedene Antworten. Die Regel
+ist bei der DOI der ganze Punkt, siehe oben zu `pii`.
+
+Zwei Dinge musste der Import umgehen, beide stehen als Kommentar in der
+Datei: `update_studies.py` laedt `thema`, das es nur in den Portalordnern
+gibt, und `portalwerte` sucht `portal.json` im laufenden Verzeichnis und
+bricht sonst ab. Fuer `thema` steht ein Platzhalter in `sys.modules`, fuer
+`portal.json` wird nur fuer die Dauer des Imports in irgendeinen Portalordner
+gewechselt. `fetch_meta()` ruehrt aus beiden nichts an.
+
+**Geschrieben wird nur, was das Skript selbst holt.** Journal, Autor, Datum
+und die deutschen Texte bleiben unberuehrt, auch wenn `fetch_meta()` sie
+mitliefert. Sie sind teils von Hand und teils vom Berichtigungslauf
+veraendert worden, und ein Nachtrag, der sie ueberschriebe, machte
+stillschweigend Redaktionsarbeit rueckgaengig.
+
+**`doi`, `pubtype` und `errata` werden immer gesetzt, auch leer.** Eine leere
+Angabe sagt "nachgesehen und nichts gefunden", ein fehlender Schluessel sagt
+"nie nachgesehen". Bei Angaben, die nachreifen, ist das der Unterschied
+zwischen einer Auskunft und einer Vermutung. Genau darin weicht der Nachtrag
+vom Nachtlauf ab: `fetch_meta()` setzt die drei Felder nur, wenn sie etwas
+enthalten. Neue Eintraege tragen also weiter keinen Schluessel, wenn die
+Arbeit keine DOI fuehrt, und sehen damit aus wie nie nachgesehen. Ob der
+Nachtlauf darin nachziehen soll, ist am 18.12.2026 offen.
+
+Weil ein Eintrag ohne eines der drei Felder als offen gilt, laeuft das
+Werkzeug beliebig oft: Was beim letzten Mal fehlschlug, faellt wieder an. Ein
+Block, der scheitert, beendet den Lauf nicht. **Das Erratum reift nach**, ein
+spaeterer Lauf findet also mehr als dieser. Dafuer muessten die drei Felder
+geleert oder das Werkzeug um einen Schalter erweitert werden, der auch
+vorhandene Eintraege noch einmal abruft. Den gibt es noch nicht.
 
 ## Publikationsart und Erratum, seit 02.12.2026
 
