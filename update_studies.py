@@ -506,14 +506,24 @@ def fetch_meta(pmids: list[str]) -> dict[str, dict]:
             errata.append({k: str(ref.get(k) or "")
                            for k in ("refsource", "pmid") if ref.get(k)})
 
+        # doi, pubtype und errata werden IMMER gesetzt, auch leer. Eine leere
+        # Angabe sagt "nachgesehen und nichts gefunden", ein fehlender
+        # Schluessel sagt "nie nachgesehen". Bei Angaben, die nachreifen, ist
+        # das der Unterschied zwischen einer Auskunft und einer Vermutung -
+        # und doi_nachtragen.py entscheidet genau daran, wem noch etwas fehlt.
+        #
+        # Bis zum 18.12.2026 standen die drei nur bei Inhalt da. Im Archiv ist
+        # dadurch nichts falsch geworden: update_archive() und build_block()
+        # setzen beide ihren eigenen leeren Standardwert, und auch die
+        # Notbesetzung beim Aufruf weiter unten fuehrt alle drei. Die Luecke
+        # lag allein im Rueckgabewert dieser Funktion, und sie zwang jeden,
+        # der ihn benutzt, denselben Standardwert noch einmal zu setzen. Wer
+        # das an einer vierten Stelle vergessen haette, haette es nicht
+        # gemerkt - und bei einer Angabe, die nachreift, faellt der
+        # Unterschied erst beim naechsten Nachtrag auf.
         eintrag = {"author": autor, "pubdate": datum,
-                   "added": aufnahme, "_sort": _sortschluessel(e)}
-        if doi:
-            eintrag["doi"] = doi
-        if arten:
-            eintrag["pubtype"] = arten
-        if errata:
-            eintrag["errata"] = errata
+                   "added": aufnahme, "_sort": _sortschluessel(e),
+                   "doi": doi, "pubtype": arten, "errata": errata}
         # source ist die von PubMed gefuehrte Journal-Abkuerzung. Nur setzen,
         # wenn sie wirklich da ist - sonst bliebe die Angabe leer, und eine
         # ungefaehre Angabe ist immer noch besser als gar keine.
