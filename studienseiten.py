@@ -130,6 +130,7 @@ section{background:var(--fl);border:1px solid var(--li);border-radius:6px;paddin
 section h2{font-size:15px;text-transform:uppercase;letter-spacing:.04em;color:var(--gr);margin:0 0 6px}
 section p{margin:0}
 .links{display:flex;flex-wrap:wrap;gap:10px 22px;margin:20px 0 0;font-weight:700}
+.erratum{background:var(--fl);border:1px solid var(--li);border-left:4px solid var(--brand);border-radius:6px;padding:11px 15px;margin:0 0 18px;font-size:15px}
 .hinweis{font-size:14px;color:var(--gr);margin:22px 0 0}
 ul.liste{list-style:none;margin:0 0 26px;padding:0}
 ul.liste li{background:var(--fl);border:1px solid var(--li);border-radius:6px;padding:10px 14px;margin:0 0 8px}
@@ -189,12 +190,45 @@ def studienseite(s, portal, home):
     erschienen = iso_datum(s.get("pubdate")) or s.get("year", "")
     erstautor = re.sub(r"\s+et al\.?$", "", (s.get("author") or "").strip())
 
+    # Die DOI fuehrt zum Verlag und ueberlebt jeden Umzug einer Datenbank.
+    # Sie steht seit dem 01.12.2026 im Archiv, alte Datensaetze haben sie nicht,
+    # deshalb ueberall mit s.get() und ohne Annahme, dass sie da ist.
+    doi = (s.get("doi") or "").strip()
+    doi_url = f"https://doi.org/{doi}" if doi else ""
+
+    # Zu dieser Arbeit ist eine Berichtigung erschienen, Peters Anweisung vom
+    # 02.12.2026. Im Bestand vom selben Tag tragen 58 von 9.018 Arbeiten eine,
+    # 0,64 Prozent, und keine einzige eine Ruecknahme.
+    #
+    # EIN ERRATUM IST KEINE RUECKNAHME. Oft berichtigt es eine Autorenangabe
+    # oder eine Zahl im Abstract. Darum steht hier, DASS es eines gibt, und wo
+    # es steht, und keine Zeile darueber, was es bedeutet. Was es bedeutet,
+    # steht in der Berichtigung, und dorthin fuehrt der Link.
+    #
+    # Alte Datensaetze fuehren das Feld nicht, und es reift nach: Am
+    # Aufnahmetag ist ein Erratum oft noch nicht eingetragen. Deshalb s.get()
+    # und kein s["errata"], und deshalb bleibt der Kasten ohne Eintrag weg.
+    errata = [x for x in (s.get("errata") or []) if x.get("refsource")]
+
     original = {
         "@type": "MedicalScholarlyArticle",
-        "identifier": {"@type": "PropertyValue", "propertyID": "PMID", "value": pmid},
+        "identifier": [{"@type": "PropertyValue", "propertyID": "PMID", "value": pmid}],
         "url": pubmed,
         "sameAs": pubmed,
     }
+    if doi:
+        # Zwei Kennungen statt einer, und sameAs wird zur Liste. Beides ist in
+        # schema.org erlaubt, und Zitationsdienste lesen die DOI zuerst.
+        original["identifier"].append(
+            {"@type": "PropertyValue", "propertyID": "DOI", "value": doi})
+        original["sameAs"] = [pubmed, doi_url]
+    if errata:
+        # schema.org kennt dafuer correction. Der Wert darf ein Verweis sein,
+        # also nehmen wir die PubMed-Adresse der Berichtigung, wo sie bekannt
+        # ist, und sonst ihre Quellenangabe im Klartext.
+        original["correction"] = [
+            (f"https://pubmed.ncbi.nlm.nih.gov/{x['pmid']}/" if x.get("pmid")
+             else x["refsource"]) for x in errata]
     if s.get("journal"):
         original["isPartOf"] = {"@type": "Periodical", "name": s["journal"]}
     if erschienen:
@@ -225,6 +259,10 @@ def studienseite(s, portal, home):
     if s.get("added") and s.get("added") != s.get("pubdate"):
         meta.append(f"in PubMed seit {e(s['added'])}")
     meta.append(f"PMID {e(pmid)}")
+    if doi:
+        # Die DOI steht als Verweis da, nicht als nackte Zeichenkette: Wer
+        # zitiert, kopiert sie, wer liest, klickt sie an.
+        meta.append(f'DOI <a href="{e(doi_url)}">{e(doi)}</a>')
 
     abschnitte = [("Worum es geht", s.get("sum")), ("Ergebnis", s.get("result")),
                   ("Übertragbarkeit auf Deutschland", s.get("transfer"))]
@@ -234,9 +272,23 @@ def studienseite(s, portal, home):
         f"<h1>{e(titel)}</h1>",
         f'<p class="meta">{" · ".join(meta)}</p>',
         f'<p class="ki">{KI_KENNZEICHEN}</p>',
+        # Der Hinweis steht VOR den Abschnitten, nicht unter den Links. Wer
+        # die Zusammenfassung liest, soll vorher wissen, dass zu der Arbeit
+        # eine Berichtigung erschienen ist, nicht hinterher.
+        *([f'<p class="erratum">Zu dieser Arbeit ist eine Berichtigung '
+           f'erschienen: '
+           + " · ".join(
+               (f'<a href="https://pubmed.ncbi.nlm.nih.gov/{e(x["pmid"])}/">'
+                f'{e(x["refsource"])}</a>') if x.get("pmid")
+               else e(x["refsource"]) for x in errata)
+           + "</p>"] if errata else []),
         *[f"<section><h2>{k}</h2><p>{e(v)}</p></section>" for k, v in abschnitte if v],
         f'<p class="links"><a href="{pubmed}">Originalstudie in PubMed</a>'
-        f'<a href="{e(home)}#studie-{e(pmid)}">Im Hub ansehen</a>'
+        # Unpaywall sagt, ob es einen frei zugaenglichen Volltext gibt, und
+        # fuehrt direkt hin. Es braucht dafuer nur die DOI. Ohne DOI bleibt
+        # der Punkt weg, ein toter Knopf ist schlimmer als keiner.
+        + (f'<a href="https://unpaywall.org/{e(doi)}">Volltext suchen</a>' if doi else "")
+        + f'<a href="{e(home)}#studie-{e(pmid)}">Im Hub ansehen</a>'
         f'<a href="{e(home)}newsletter.html">Neue Studien per E-Mail</a></p>',
         f'<p class="hinweis">Auswahl und deutsche Zusammenfassung stammen von einer KI und sind nicht redaktionell geprüft. '
         f"Maßgeblich ist die Originalpublikation.</p>",
