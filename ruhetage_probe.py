@@ -128,6 +128,24 @@ def pausen_pruefen() -> None:
           "24.12.2028 ruht auch - die Pause ist jaehrlich, nicht einmalig")
     melde(rt.ruht(f("2030-12-24")).startswith("Redaktionspause"),
           "24.12.2030 ruht auch")
+    # Jahreswechselpause, ab 2026 jaehrlich, ueber den Jahreswechsel hinweg.
+    for tag in ("2027-12-31", "2028-01-01", "2028-01-04", "2028-01-06",
+                "2030-12-31", "2031-01-06"):
+        melde(rt.ruht(f(tag)) == "Redaktionspause Jahreswechsel",
+              f"{tag} ruht (Jahreswechsel)")
+    melde(rt.ruht(f("2028-01-07")) == "", "07.01.2028 geht wieder hinaus")
+    melde(rt.ruht(f("2027-12-30")) == "", "30.12.2027 geht hinaus")
+    # Der 6.1. ist in NRW kein Feiertag. Ohne den Eintrag ginge dort eine Mail
+    # hinaus, und genau das prueft dieser Fall: der Grund muss die PAUSE sein.
+    melde("Heilige" not in str(rt.feiertage(2028).values()),
+          "06.01. steht NICHT unter den NRW-Feiertagen")
+    # Zwischen den beiden Dezemberpausen liegen Werktage, und die bleiben
+    # Werktage: 2028 sind das der 27. bis 29.12. (Mittwoch bis Freitag).
+    melde(rt.naechster_werktag(f("2028-12-24")) == f("2028-12-27"),
+          "nach dem 24.12.2028 kommt der 27.12., nicht erst der Januar")
+    melde(rt.ruht(f("2028-12-29")) == "", "29.12.2028 (Freitag) geht hinaus")
+    melde(rt.naechster_werktag(f("2028-12-31")) == f("2029-01-08"),
+          "nach dem 31.12.2028 kommt der 08.01.2029")
     # Wochenende bleibt, und der Feiertag hat Vorrang vor dem Wochentag.
     melde(rt.ruht(f("2027-01-09")) == "Samstag", "Samstag bleibt Samstag")
     melde(rt.ruht(f("2027-05-01")) == "Tag der Arbeit",

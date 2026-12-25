@@ -90,13 +90,15 @@ def feiertage(jahr: int) -> dict[dt.date, str]:
 # Einmalig, je Eintrag (erster Tag, letzter Tag, Grund) - BEIDE Tage gehoeren
 # dazu. Ein Eintrag darf ueber den Jahreswechsel laufen.
 #
-# Peter am 25.12.2026: "Pause auch von heute bis morgen. Und 31.1.bis 6.1."
-# Der zweite Zeitraum steht als 31.12.2026 bis 06.01.2027, also Silvester bis
-# Heilige Drei Koenige. "31.1. bis 6.1." waere rueckwaerts gelesen und hat im
-# Zusammenhang des Jahreswechsels keine Entsprechung.
+# Peter am 25.12.2026: "Pause auch von heute bis morgen."
+#
+# Nur dieser eine Eintrag ist wirklich einmalig. Die Weihnachtspause gilt erst
+# ab 2027 vom 24.12. an, und am 25.12.2026 war der 24. schon vorbei - deshalb
+# steht 2026 hier und nicht in der jaehrlichen Liste. Gesperrt waeren der 25.
+# und der 26. ohnehin, es sind gesetzliche Feiertage; der Eintrag haelt fest,
+# was Peter gesagt hat.
 PAUSEN = [
     ("2026-12-25", "2026-12-26", "Redaktionspause Weihnachten"),
-    ("2026-12-31", "2027-01-06", "Redaktionspause Jahreswechsel"),
 ]
 
 # Jaehrlich wiederkehrend, je Eintrag ((Monat, Tag) erster, (Monat, Tag)
@@ -107,8 +109,18 @@ PAUSEN = [
 # gesetzlicher Feiertag und braucht diesen Eintrag deshalb wirklich. Der 25.
 # und der 26. stehen ohnehin schon in FESTE - doppelt gesperrt schadet nicht,
 # und ein Zeitraum, aus dem die Mitte fehlt, liest sich falsch.
+#
+# Peter am 25.12.2026 zur Jahreswechselpause: "Jedes Jahr". Sie steht deshalb
+# hier und nicht als einmaliger Zeitraum in PAUSEN. Ab 2026, weil der erste
+# dieser Zeitraeume am 31.12.2026 beginnt. Der Teil im Januar gehoert zur
+# Pause des Vorjahres, darum rechnet pause() beide Jahre durch.
+#
+# Der 1.1. ist ohnehin Neujahrstag und der 6.1. in NRW KEIN Feiertag
+# (Heilige Drei Koenige sind es nur in Baden-Wuerttemberg, Bayern und
+# Sachsen-Anhalt) - ohne diesen Eintrag ginge am 6.1. also eine Mail hinaus.
 PAUSEN_JAEHRLICH = [
     ((12, 24), (12, 26), 2027, "Redaktionspause Weihnachten"),
+    ((12, 31), (1, 6), 2026, "Redaktionspause Jahreswechsel"),
 ]
 
 
