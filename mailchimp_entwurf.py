@@ -57,6 +57,7 @@ import re
 import sys
 import time
 
+import ruhetage
 import sponsoren
 import torwaechter
 from html import escape
@@ -266,21 +267,31 @@ def spur_setzen(name: str) -> None:
 def spur_faellig(spur: str, heute: dt.date) -> tuple[bool, str]:
     """Ist diese Spur heute dran? Gibt (ja/nein, Begruendung) zurueck."""
     if spur == "tag":
-        if WOCHENENDE_AUS and heute.weekday() >= 5:
-            return False, "Samstag" if heute.weekday() == 5 else "Sonntag"
+        # Zwei verschiedene Dinge, deshalb zwei Bedingungen: Das Wochenende
+        # haengt an WOCHENENDE_AUS und laesst sich abschalten. Ein Feiertag
+        # und eine Redaktionspause sind keine Einstellung - sie gelten.
+        grund = ruhetage.ruht(heute)
+        if grund and (WOCHENENDE_AUS or grund not in ("Samstag", "Sonntag")):
+            return False, grund
         return True, ""
     if spur == "woche":
         # Freitag. Faellt er aus, laeuft die Ausgabe am naechsten Lauf mit -
-        # die Auswahl haengt am letzten Versand, nicht am Kalender.
-        return heute.weekday() == 4, "nicht Freitag"
+        # die Auswahl haengt am letzten Versand, nicht am Kalender. Das gilt
+        # auch fuer einen Karfreitag: Dann kommt die Wochenausgabe eine Woche
+        # spaeter und traegt beide Wochen.
+        if heute.weekday() != 4:
+            return False, "nicht Freitag"
+        grund = ruhetage.ruht(heute)
+        return (False, grund) if grund else (True, "")
     if spur == "monat":
-        # Erster Werktag des Monats: der erste Tag, dessen Vorgaenger alle
-        # entweder im Vormonat liegen oder Wochenende sind.
-        if heute.weekday() >= 5:
-            return False, "Wochenende"
-        erster = heute.replace(day=1)
-        while erster.weekday() >= 5:
-            erster += dt.timedelta(days=1)
+        # Erster Werktag des Monats, und Werktag heisst hier: kein Wochenende,
+        # kein Feiertag, keine Pause. Der Januar ist der Grund, warum das
+        # zaehlt - der 1. ist immer Neujahrstag, und 2027 faellt er auf einen
+        # Freitag. Der erste Werktag ist dann der 7., nicht der 1. oder 4.
+        grund = ruhetage.ruht(heute)
+        if grund:
+            return False, grund
+        erster = ruhetage.naechster_werktag(heute.replace(day=1))
         return heute == erster, f"nicht der erste Werktag (das waere der {erster})"
     return False, "unbekannte Spur"
 
@@ -829,6 +840,11 @@ def sponsor_fuss() -> str:
 # nur die E-Mail pausiert. Was am Samstag und Sonntag hinzukommt, bleibt offen
 # und laeuft montags mit; das Skript versendet ohnehin nicht "die Studien von
 # heute", sondern alle noch nicht versendeten.
+#
+# Dieser Schalter gilt NUR fuer Samstag und Sonntag. Feiertage und
+# Redaktionspausen stehen in ruhetage.py und haengen bewusst nicht an ihm: Ein
+# Feiertag ist keine Einstellung. Wer hier auf False stellt, schaltet das
+# Wochenende frei und sonst nichts.
 WOCHENENDE_AUS = True
 
 
@@ -1207,9 +1223,12 @@ def naechster_termin(uhrzeit: str | None = None) -> str:
         # waere kein Veto-Fenster, sondern nur eine Verzoegerung.
         ziel += dt.timedelta(days=1)
     if WOCHENENDE_AUS:
-        # Ein Freitagslauf nach 10:00 wuerde sonst auf Samstag rutschen.
-        while ziel.weekday() >= 5:
-            ziel += dt.timedelta(days=1)
+        # Ein Freitagslauf nach 10:00 wuerde sonst auf Samstag rutschen, ein
+        # Lauf am 24.12. auf den ersten Weihnachtstag. Gerechnet wird auf dem
+        # Datum, die Uhrzeit bleibt stehen.
+        tag = ruhetage.naechster_werktag(ziel.date())
+        if tag != ziel.date():
+            ziel = ziel.replace(year=tag.year, month=tag.month, day=tag.day)
     return ziel.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
 
